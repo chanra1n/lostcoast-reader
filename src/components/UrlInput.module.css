@@ -1,0 +1,66 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  max-width: 760px;
+}
+
+.label {
+  font-size: var(--type-label-size);
+  font-weight: var(--type-label-weight);
+  color: var(--color-label);
+  letter-spacing: var(--type-label-tracking);
+  text-transform: var(--type-label-transform);
+}
+
+.row {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.input {
+  flex: 1;
+  padding: 0.65rem 0.9rem;
+  border: var(--border-strong) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-input-bg);
+  color: var(--color-text);
+  font-size: var(--text-md);
+  font-family: var(--font-mono);
+  transition: border-color var(--motion-xs);
+  min-width: 0;
+}
+
+.input:focus {
+  outline: none;
+  border-color: var(--color-accent);
+}
+
+.input:disabled {
+  opacity: 0.6;
+}
+
+.button {
+  padding: 0.65rem 1.4rem;
+  background: var(--color-accent);
+  color: var(--color-bg);
+  border: none;
+  border-radius: var(--radius-md);
+  font-size: var(--type-action-size);
+  font-weight: var(--type-action-weight);
+  letter-spacing: var(--type-action-tracking);
+  text-transform: var(--type-action-transform);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity var(--motion-xs);
+}
+
+.button:hover:not(:disabled) {
+  opacity: 0.85;
+}
+
+.button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
