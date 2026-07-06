@@ -1,541 +1,237 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { ParsedArticle } from '../utils/fetchArticle'
 import styles from './ArticleReader.module.css'
 
-interface ArticleReaderProps {
-  article: ParsedArticle
-  onBack: () => void
+interface PageViewerProps {
+  page: ParsedArticle
+  onNavigate: (url: string) => void
 }
 
-interface HeroImage {
-  src: string
-  alt: string
-}
-
-interface ArticleMetaFallback {
-  byline: string | null
-  published: string | null
-  category: string | null
-}
-
-interface KnownMeta {
-  byline: string | null
-  published: string | null
-  category: string | null
-}
-
-function formatDate(raw: string | null): string | null {
-  if (!raw) return null
+function isLocoUrl(url: string): boolean {
   try {
-    return new Date(raw).toLocaleDateString('en-US', {
-      weekday: 'long',
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-    })
+    const h = new URL(url).hostname
+    return h === 'lostcoastoutpost.com' || h === 'www.lostcoastoutpost.com'
   } catch {
-    return raw
+    return false
   }
 }
 
-function normalizeText(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .replace(/[^\p{L}\p{N}\s]/gu, '')
-    .trim()
-}
+/** Clean, professional reader stylesheet. One serif (Newsreader) dominates. */
+const READER_OVERRIDES = `
+  html, body { background: #fff !important; }
 
-function titleTokens(value: string): string[] {
-  return normalizeText(value)
-    .split(' ')
-    .map((t) => t.trim())
-    .filter((t) => t.length > 2)
-}
-
-function hasStrongTitleOverlap(candidate: string, title: string): boolean {
-  const cand = titleTokens(candidate)
-  const base = titleTokens(title)
-  if (cand.length === 0 || base.length === 0) return false
-
-  const baseSet = new Set(base)
-  const overlap = cand.filter((tok) => baseSet.has(tok)).length
-  const ratioCandidate = overlap / cand.length
-  const ratioBase = overlap / base.length
-
-  // Catch near-duplicate headline variants with prefixes like (PHOTOS), UPDATED, etc.
-  return ratioCandidate >= 0.62 || ratioBase >= 0.62 || overlap >= 7
-}
-
-function sanitizeDisplayTitle(title: string): string {
-  return title
-    .replace(/^\s*#{2,}\s*/g, '')
-    .replace(/\s*#{2,}\s*$/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-function sanitizeExcerpt(excerpt: string | null | undefined): string | null {
-  if (!excerpt) return null
-
-  const cleaned = excerpt
-    .replace(/\s*#{2,}\s*/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-
-  return cleaned.length > 0 ? cleaned : null
-}
-
-function normalizeMeridiem(value: string | null): string | null {
-  if (!value) return null
-
-  return value
-    .replace(/\ba\s*\.?\s*m\s*\.?/gi, 'AM')
-    .replace(/\bp\s*\.?\s*m\s*\.?/gi, 'PM')
-}
-
-function isLikelyImageUrl(value: string): boolean {
-  return /\.(avif|webp|jpe?g|png|gif)(\?|#|$)/i.test(value)
-}
-
-function resolveUrl(value: string | null | undefined, baseUrl: string): string | null {
-  if (!value) return null
-  try {
-    return new URL(value, baseUrl).toString()
-  } catch {
-    return null
+  /* LAYOUT */
+  #lcr-mirror .container, #lcr-mirror .container-fluid {
+    max-width: 740px !important; margin: 0 auto !important; padding: 0 !important;
   }
-}
-
-function pickLargestSrcset(srcset: string, baseUrl: string): string | null {
-  const candidates = srcset
-    .split(',')
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .map((part) => {
-      const [urlPart, descriptor] = part.split(/\s+/)
-      const widthMatch = descriptor?.match(/(\d+)w/i)
-      return {
-        url: resolveUrl(urlPart, baseUrl),
-        score: widthMatch ? Number(widthMatch[1]) : 0,
-      }
-    })
-    .filter((c): c is { url: string; score: number } => Boolean(c.url))
-
-  if (candidates.length === 0) return null
-  candidates.sort((a, b) => b.score - a.score)
-  return candidates[0].url
-}
-
-function extractHeroImage(doc: Document, articleUrl: string, fallbackTitle: string): HeroImage | null {
-  const firstImg = doc.querySelector('img')
-  if (!firstImg) return null
-
-  const anchorHref = resolveUrl(firstImg.closest('a')?.getAttribute('href'), articleUrl)
-  const srcsetUrl = pickLargestSrcset(firstImg.getAttribute('srcset') ?? '', articleUrl)
-  const imgSrc = resolveUrl(firstImg.getAttribute('src'), articleUrl)
-
-  const preferred = [anchorHref, srcsetUrl, imgSrc].find((candidate) => {
-    if (!candidate) return false
-    return isLikelyImageUrl(candidate)
-  })
-
-  if (!preferred) return null
-
-  return {
-    src: preferred,
-    alt: firstImg.getAttribute('alt') || fallbackTitle,
+  #lcr-mirror .row { margin: 0 !important; }
+  #lcr-mirror [class*="col-"] {
+    width: 100% !important; float: none !important;
+    padding: 0 !important; margin: 0 !important;
   }
-}
+  #lcr-mirror .col-xs-6.featured {
+    width: 50% !important; float: left !important;
+    padding: 0 8px 24px !important; box-sizing: border-box !important;
+  }
+  #content, #column2 {
+    width: 100% !important; float: none !important;
+    padding: 48px 40px 80px !important;
+  }
+  #lcr-mirror .body, #lcr-mirror #article-text,
+  #lcr-mirror .article-text, #lcr-mirror .fullwidth {
+    padding: 0 !important; margin: 0 !important;
+  }
+  #lcr-mirror p { margin-left: 0 !important; padding-left: 0 !important; text-indent: 0 !important; }
 
-function removeLeadingDupes(container: HTMLElement, articleTitle: string): void {
-  const normalizedTitle = normalizeText(articleTitle)
-  const children = Array.from(container.children)
+  /* HIDE CHROME */
+  #full-header-container, #header-container, #header, #main-nav, .navbar,
+  #sidebar, #social, #column1, #column3, #listen-live, #top-stories-carousel,
+  .recommendations-container, .reel-vertise, #mc_embed_signup,
+  .skyscraper-left, .skyscraper-right, .squaread,
+  #featuremap-container, #translate-container, #bottom-out,
+  footer.site-footer, .site-footer, .well, #wpadminbar { display: none !important; }
 
-  const isMetaHeading = (text: string): boolean => {
-    // Common byline/date/category patterns in source content.
-    return (
-      text.includes('@') ||
-      text.includes('today') ||
-      text.includes('friday') ||
-      text.includes('monday') ||
-      text.includes('tuesday') ||
-      text.includes('wednesday') ||
-      text.includes('thursday') ||
-      text.includes('saturday') ||
-      text.includes('sunday') ||
-      text.includes('author') ||
-      text.includes('category') ||
-      text.includes('public safety') ||
-      text.includes('environment') ||
-      text.includes('tribes')
-    )
+  /* GLOBAL TYPE */
+  #lcr-mirror, #lcr-mirror * {
+    font-family: 'Newsreader', Georgia, serif !important;
+    -webkit-font-smoothing: antialiased !important;
   }
 
-  const isDuplicateTitle = (text: string): boolean => (
-    text === normalizedTitle ||
-    normalizedTitle.includes(text) ||
-    text.includes(normalizedTitle) ||
-    hasStrongTitleOverlap(text, normalizedTitle)
-  )
+  /* HEADINGS — Newsreader Semibold, classic publication style */
+  #lcr-mirror h1, #lcr-mirror h2, #lcr-mirror h3,
+  #lcr-mirror h4, #lcr-mirror h5, #lcr-mirror h6 {
+    font-weight: 600 !important;
+    color: #0d0d0d !important;
+    letter-spacing: -0.015em !important;
+    text-transform: none !important;
+  }
+  #lcr-mirror h1 { font-size: 48px !important; line-height: 1.1 !important;  margin: 0 0 20px !important; }
+  #lcr-mirror h2 { font-size: 30px !important; line-height: 1.2 !important;  margin: 40px 0 12px !important; border-top: 1px solid #ebebeb !important; padding-top: 28px !important; }
+  #lcr-mirror h3 { font-size: 24px !important; line-height: 1.25 !important; margin: 32px 0 10px !important; }
+  #lcr-mirror h4 { font-size: 20px !important; line-height: 1.3 !important;  margin: 24px 0 8px !important; }
+  #lcr-mirror h5 { font-size: 17px !important; line-height: 1.35 !important; margin: 20px 0 6px !important; }
 
-  for (const el of children) {
-    if (!el.textContent?.trim()) {
-      el.remove()
-      continue
+  /* ARTICLE HEADLINE */
+  #lcr-mirror h3#headline, #lcr-mirror h3.title {
+    font-size: 52px !important; font-weight: 600 !important;
+    line-height: 1.08 !important; letter-spacing: -0.02em !important;
+    color: #0d0d0d !important; margin: 8px 0 20px !important;
+  }
+  #lcr-mirror #article-text {
+    border-top: 1px solid #ebebeb !important;
+    padding-top: 28px !important; margin-top: 8px !important;
+  }
+
+  /* CATEGORY / BYLINE */
+  #lcr-mirror h6.categories {
+    font-family: 'IBM Plex Mono', monospace !important;
+    font-size: 11px !important; font-weight: 400 !important;
+    letter-spacing: 0.12em !important; text-transform: uppercase !important;
+    color: #999 !important; margin: 0 0 14px !important; line-height: 1.5 !important;
+  }
+  #lcr-mirror h6.categories a { color: #999 !important; text-decoration: none !important; }
+  #lcr-mirror h6.categories a:hover { color: #0d0d0d !important; }
+
+  /* BODY TEXT */
+  #lcr-mirror p {
+    font-size: 19px !important; line-height: 1.72 !important;
+    color: #1a1a1a !important; margin: 0 0 1.5em !important; font-weight: 400 !important;
+  }
+  #lcr-mirror p[style*="font-size"] {
+    font-size: 13px !important; line-height: 1.4 !important; margin: 4px 0 !important;
+  }
+  #lcr-mirror li {
+    font-size: 19px !important; line-height: 1.72 !important;
+    color: #1a1a1a !important; margin-bottom: 8px !important;
+  }
+
+  /* LINKS */
+  #lcr-mirror a { color: #0a5c57 !important; text-decoration: none !important; }
+  #lcr-mirror a:hover { text-decoration: underline !important; }
+  #lcr-mirror #article-text a {
+    text-decoration: underline !important;
+    text-decoration-color: rgba(10, 92, 87, 0.4) !important;
+    text-underline-offset: 3px !important;
+  }
+  #lcr-mirror #article-text a:hover { text-decoration-color: #0a5c57 !important; }
+
+  /* BLOCKQUOTES */
+  #lcr-mirror blockquote {
+    font-size: 24px !important; font-style: italic !important;
+    font-weight: 400 !important; line-height: 1.5 !important; color: #1a1a1a !important;
+    border-left: 3px solid #0d0d0d !important;
+    padding: 4px 0 4px 24px !important; margin: 36px 0 !important;
+  }
+
+  /* CAPTIONS */
+  #lcr-mirror .featurephoto-caption, #lcr-mirror figcaption {
+    font-family: 'IBM Plex Mono', monospace !important;
+    font-size: 11px !important; line-height: 1.55 !important; color: #999 !important;
+    margin-top: 6px !important; padding-top: 6px !important; border-top: 1px solid #ebebeb !important;
+  }
+
+  /* IMAGES */
+  #lcr-mirror img { max-width: 100% !important; height: auto !important; }
+  picture {
+    display: block !important;
+    margin: 0 -40px 36px !important;
+    width: calc(100% + 80px) !important;
+  }
+  picture img { width: 100% !important; border-radius: 0 !important; display: block !important; }
+
+  /* HOMEPAGE CARDS */
+  #lcr-mirror .col-xs-6.featured img {
+    width: 100% !important; aspect-ratio: 16/9 !important;
+    object-fit: cover !important; border-radius: 0 !important; display: block !important;
+  }
+  #lcr-mirror .col-xs-6.featured h4 {
+    font-family: 'IBM Plex Sans', system-ui, sans-serif !important;
+    font-size: 16px !important; font-weight: 600 !important;
+    line-height: 1.3 !important; letter-spacing: -0.01em !important;
+    color: #0d0d0d !important; margin: 8px 0 6px !important;
+  }
+  #lcr-mirror .col-xs-6.featured a { text-decoration: none !important; }
+
+  /* MOBILE */
+  @media (max-width: 640px) {
+    #content, #column2 { padding: 24px 20px 60px !important; }
+    picture { margin: 0 -20px 28px !important; width: calc(100% + 40px) !important; }
+    #lcr-mirror .col-xs-6.featured { width: 100% !important; float: none !important; padding: 0 0 20px !important; }
+    #lcr-mirror h3#headline, #lcr-mirror h3.title, #lcr-mirror h1 { font-size: 36px !important; line-height: 1.1 !important; }
+    #lcr-mirror h2 { font-size: 24px !important; padding-top: 20px !important; }
+    #lcr-mirror h3 { font-size: 20px !important; }
+    #lcr-mirror p, #lcr-mirror li { font-size: 17px !important; }
+  }
+`
+
+
+export function PageViewer({ page, onNavigate }: PageViewerProps) {
+  const containerRef = useRef<HTMLDivElement>(null)
+
+  // Inject LCO's own stylesheets into the real document <head> so their CSS
+  // applies to the mirrored body content we render below.
+  useLayoutEffect(() => {
+    const injected: HTMLElement[] = []
+    const tmp = document.createElement('div')
+    tmp.innerHTML = page.headHtml
+    for (const el of Array.from(tmp.children)) {
+      const node = el.cloneNode(true) as HTMLElement
+      node.setAttribute('data-lcr-injected', '1')
+      document.head.appendChild(node)
+      injected.push(node)
     }
+    // Override LCO's body/html background after their CSS so we control the page chrome
+    const bg = document.createElement('style')
+    bg.setAttribute('data-lcr-injected', '1')
+    bg.textContent = READER_OVERRIDES
+    document.head.appendChild(bg)
+    injected.push(bg)
+    return () => { injected.forEach((el) => el.remove()) }
+  }, [page.headHtml])
 
-    const tag = el.tagName.toLowerCase()
-    const text = normalizeText(el.textContent || '')
-    const isHeadline = /^h[1-6]$/.test(tag)
-    const isTitleDuplicate = isHeadline && isDuplicateTitle(text)
-    const isMetaLine = isHeadline && isMetaHeading(text)
-
-    if (isTitleDuplicate || isMetaLine) {
-      el.remove()
-      continue
-    }
-
-    // Stop after the first substantive non-duplicate block.
-    break
-  }
-
-  // Some pages place a duplicate title after an H6 metadata line; remove the first top duplicate heading explicitly.
-  const topChildren = Array.from(container.children)
-  for (let i = 0; i < Math.min(topChildren.length, 8); i += 1) {
-    const el = topChildren[i] as HTMLElement
-    const tag = el.tagName.toLowerCase()
-    if (!/^h[1-4]$/.test(tag)) continue
-
-    const text = normalizeText(el.textContent || '')
-    if (!isDuplicateTitle(text)) continue
-
-    const next = el.nextElementSibling
-    el.remove()
-
-    // Clean up an empty spacer paragraph commonly left behind.
-    if (next && next.tagName.toLowerCase() === 'p' && !next.textContent?.trim()) {
-      next.remove()
-    }
-    break
-  }
-}
-
-function removeTopDuplicateHeroImage(container: HTMLElement, heroSrc: string | null, articleUrl: string): void {
-  if (!heroSrc) return
-
-  const topImg = container.querySelector('img')
-  if (!topImg) return
-
-  const resolvedTop = resolveUrl(topImg.getAttribute('src'), articleUrl)
-  const resolvedAnchor = resolveUrl(topImg.closest('a')?.getAttribute('href'), articleUrl)
-  const sameImage = resolvedTop === heroSrc || resolvedAnchor === heroSrc
-
-  if (!sameImage) return
-
-  let removable: HTMLElement = topImg
-  if (topImg.closest('figure')) {
-    removable = topImg.closest('figure') as HTMLElement
-  } else if (topImg.closest('a') && topImg.closest('a')?.parentElement === container) {
-    removable = topImg.closest('a') as HTMLElement
-  } else if (topImg.parentElement?.tagName.toLowerCase() === 'p' && topImg.parentElement.parentElement === container) {
-    removable = topImg.parentElement
-  }
-
-  removable.remove()
-}
-
-function isMarkerParagraph(el: Element): boolean {
-  if (el.tagName.toLowerCase() !== 'p') return false
-  const text = (el.textContent || '').trim()
-  return /^#{3,}$/.test(text)
-}
-
-function looksLikeEditorialNote(text: string): boolean {
-  const t = text.toLowerCase().trim()
-  return (
-    t.startsWith('correction:') ||
-    t.startsWith('update:') ||
-    t.startsWith('editor\'s note:') ||
-    t.startsWith('editors\' note:') ||
-    t.startsWith('note:') ||
-    t.startsWith('clarification:')
-  )
-}
-
-function convertMarkerNotes(
-  container: HTMLElement,
-  classes: { note: string; noteCorrection: string; noteLabel: string },
-): void {
-  const children = Array.from(container.children)
-
-  for (let i = 0; i < children.length; i += 1) {
-    const current = children[i]
-    if (!isMarkerParagraph(current)) continue
-
-    const next = children[i + 1] as HTMLElement | undefined
-    current.remove()
-
-    if (!next) continue
-    const nextText = (next.textContent || '').trim()
-    if (!nextText || !looksLikeEditorialNote(nextText)) continue
-
-    const note = document.createElement('aside')
-    note.className = `${classes.note} ${classes.noteCorrection}`
-
-    const label = document.createElement('div')
-    label.className = classes.noteLabel
-    label.textContent = 'Editor Note'
-    note.appendChild(label)
-
-    note.appendChild(next.cloneNode(true))
-    next.replaceWith(note)
-  }
-}
-
-function extractTopMetaFallback(rawContent: string): ArticleMetaFallback {
-  try {
-    const doc = new DOMParser().parseFromString(rawContent, 'text/html')
-    const candidates = Array.from(doc.querySelectorAll('h6, h5, h4, p')).slice(0, 20)
-    const topMetaEl = candidates.find((el) => {
-      const text = (el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase()
-      return text.includes('@') && text.includes('/')
-    }) ?? null
-
-    if (!topMetaEl) {
-      return { byline: null, published: null, category: null }
-    }
-
-    const authorLink = topMetaEl.querySelector('a[href*="/author/"]')
-    const categoryLink = topMetaEl.querySelector('a[href*="/categories/"]')
-    const topText = (topMetaEl.textContent || '').replace(/\s+/g, ' ').trim()
-    const parts = topText.split('/').map((p) => p.trim()).filter(Boolean)
-
-    let byline: string | null = (authorLink?.textContent || '').trim() || null
-    let published: string | null = null
-    let category: string | null = (categoryLink?.textContent || '').trim() || null
-
-    for (const part of parts) {
-      const lower = part.toLowerCase()
-      if (!byline && /^[a-z][a-z .'-]{2,}$/i.test(part) && !lower.includes('@')) {
-        byline = part
-        continue
-      }
-      if (!published && lower.includes('@')) {
-        published = part
-        continue
-      }
-      if (!category && /^[a-z][a-z -]{2,}$/i.test(part) && !lower.includes('@') && !lower.includes('today') && !lower.includes('monday') && !lower.includes('tuesday') && !lower.includes('wednesday') && !lower.includes('thursday') && !lower.includes('friday') && !lower.includes('saturday') && !lower.includes('sunday')) {
-        category = part
-      }
-    }
-
-    return { byline, published, category }
-  } catch {
-    return { byline: null, published: null, category: null }
-  }
-}
-
-function removeRedundantTopMetaBlocks(container: HTMLElement, knownMeta: KnownMeta): void {
-  const bylineNorm = normalizeText(knownMeta.byline ?? '')
-  const publishedNorm = normalizeText(knownMeta.published ?? '')
-  const categoryNorm = normalizeText(knownMeta.category ?? '')
-
-  // Only inspect the top region where duplicated source metadata typically appears.
-  const candidates = Array.from(container.querySelectorAll('h6, h5, p')).slice(0, 28)
-
-  for (const el of candidates) {
-    const textRaw = (el.textContent || '').replace(/\s+/g, ' ').trim()
-    if (!textRaw) continue
-
-    const text = normalizeText(textRaw)
-    const hasAuthorLink = Boolean(el.querySelector('a[href*="/author/"]'))
-    const hasCategoryLink = Boolean(el.querySelector('a[href*="/categories/"]'))
-
-    const hasSlashMetaShape = textRaw.includes('/')
-    const hasTimeMarker = /@\s*\d{1,2}:\d{2}/i.test(textRaw) || text.includes('today') || text.includes('yesterday')
-    const referencesKnownByline = Boolean(bylineNorm) && text.includes(bylineNorm)
-    const referencesKnownPublished = Boolean(publishedNorm) && text.includes(publishedNorm)
-    const referencesKnownCategory = Boolean(categoryNorm) && text.includes(categoryNorm)
-
-    const looksLikeRedundantMeta =
-      (hasAuthorLink && hasSlashMetaShape && (hasCategoryLink || hasTimeMarker)) ||
-      (hasSlashMetaShape && hasTimeMarker && (referencesKnownByline || referencesKnownCategory)) ||
-      (referencesKnownByline && referencesKnownPublished)
-
-    if (!looksLikeRedundantMeta) continue
-
-    const parent = el.parentElement
-    el.remove()
-
-    // Remove empty wrappers left by source markup after stripping the metadata line.
-    if (parent && parent !== container && parent.childElementCount === 0 && !(parent.textContent || '').trim()) {
-      parent.remove()
-    }
-  }
-}
-
-export function ArticleReader({ article, onBack }: ArticleReaderProps) {
-  const date = formatDate(article.publishedTime)
-  const displayTitle = sanitizeDisplayTitle(article.title)
-  const displayExcerpt = sanitizeExcerpt(article.excerpt)
-  const heroRef = useRef<HTMLElement | null>(null)
-  const [showCompactBanner, setShowCompactBanner] = useState(false)
-
-  const processed = useMemo(() => {
-    try {
-      const originalDoc = new DOMParser().parseFromString(article.content, 'text/html')
-      const heroImage = extractHeroImage(originalDoc, article.url, displayTitle)
-      const fallbackMeta = extractTopMetaFallback(article.content)
-      const knownMeta: KnownMeta = {
-        byline: article.byline || fallbackMeta.byline,
-        published: date || fallbackMeta.published,
-        category: fallbackMeta.category,
-      }
-
-      const cleanedDoc = new DOMParser().parseFromString(article.content, 'text/html')
-      removeLeadingDupes(cleanedDoc.body, displayTitle)
-      removeTopDuplicateHeroImage(cleanedDoc.body, heroImage?.src ?? null, article.url)
-      convertMarkerNotes(cleanedDoc.body, {
-        note: styles.editorNote,
-        noteCorrection: styles.editorNoteCorrection,
-        noteLabel: styles.editorNoteLabel,
-      })
-      removeRedundantTopMetaBlocks(cleanedDoc.body, knownMeta)
-
-      const text = (cleanedDoc.body.textContent || '').trim()
-      const words = text ? text.split(/\s+/).length : 0
-      const minutes = Math.max(1, Math.round(words / 220))
-
-      return {
-        heroImage,
-        content: cleanedDoc.body.innerHTML,
-        stats: { words, minutes },
-        fallbackMeta,
-      }
-    } catch {
-      return {
-        heroImage: null,
-        content: article.content,
-        stats: { words: 0, minutes: 1 },
-        fallbackMeta: { byline: null, published: null, category: null },
-      }
-    }
-  }, [article.content, article.url, displayTitle])
-
-  const displayByline = article.byline || processed.fallbackMeta.byline
-  const displayPublished = normalizeMeridiem(date || processed.fallbackMeta.published)
-  const displayCategory = processed.fallbackMeta.category
-  const heroKicker = [displayByline, displayPublished].filter(Boolean).join(', ')
-
+  // Intercept all link clicks: LCO links stay in the mirror, external links open in new tab
   useEffect(() => {
-    const heroEl = heroRef.current
-    if (!heroEl) return
+    const container = containerRef.current
+    if (!container) return
 
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        setShowCompactBanner(!entry.isIntersecting)
-      },
-      {
-        threshold: 0.08,
-      },
-    )
+    function handleClick(e: MouseEvent) {
+      const anchor = (e.target as Element).closest('a[href]') as HTMLAnchorElement | null
+      if (!anchor) return
+      const href = anchor.getAttribute('href') || ''
+      if (!href || href.startsWith('#') || href.startsWith('javascript:') || href.startsWith('mailto:') || href.startsWith('tel:')) return
+      let resolved: URL
+      try { resolved = new URL(href, page.url) } catch { return }
+      e.preventDefault()
+      if (isLocoUrl(resolved.href)) {
+        onNavigate(resolved.href)
+      } else {
+        window.open(resolved.href, '_blank', 'noopener,noreferrer')
+      }
+    }
 
-    observer.observe(heroEl)
-    return () => observer.disconnect()
-  }, [])
+    container.addEventListener('click', handleClick)
+    return () => container.removeEventListener('click', handleClick)
+  }, [page.url, onNavigate])
 
   return (
-    <article className={styles.article}>
-      <button className={styles.back} onClick={onBack} aria-label="Back to feed">
-        <i className="ri-arrow-left-line" aria-hidden="true" />
-        <span>Back to feed</span>
-      </button>
-
+    <>
+      <div className={styles.navBar}>
+        <button className={styles.navBtn} onClick={() => window.history.back()}>
+          <i className="ri-arrow-left-line" aria-hidden="true" />
+          Back
+        </button>
+        <a className={styles.navLink} href={page.url} target="_blank" rel="noopener noreferrer">
+          Open original
+          <i className="ri-external-link-line" aria-hidden="true" />
+        </a>
+      </div>
       <div
-        className={`${styles.compactBanner} ${showCompactBanner ? styles.compactBannerVisible : ''}`}
-        style={processed.heroImage
-          ? {
-              backgroundImage: `linear-gradient(to right, rgba(8,8,8,0.7), rgba(8,8,8,0.52)), url(${processed.heroImage.src})`,
-            }
-          : undefined}
-      >
-        <span className={styles.compactTitle}>{displayTitle}</span>
-      </div>
-
-      <header ref={heroRef} className={styles.heroFrame}>
-        <div className={`${styles.heroMedia} ${processed.heroImage ? styles.heroWithImage : styles.heroNoImage}`}>
-          {processed.heroImage && <img className={styles.heroImage} src={processed.heroImage.src} alt={processed.heroImage.alt} />}
-          <div className={styles.heroScrim} />
-        </div>
-
-        <div className={styles.heroTextWrap}>
-          <div className={styles.heroContent}>
-            {heroKicker && (
-              <span className={styles.siteName}>{heroKicker}</span>
-            )}
-            <h1 className={styles.title}>{displayTitle}</h1>
-            {displayExcerpt && (
-              <p className={styles.excerpt}>{displayExcerpt}</p>
-            )}
-          </div>
-        </div>
-      </header>
-
-      <div className={styles.readingShell}>
-        <aside className={styles.sidebar}>
-          <div className={styles.sidebarCard}>
-            <h2 className={styles.sidebarTitle}>Article Info</h2>
-
-            <dl className={styles.metaList}>
-              {displayByline && (
-                <div className={styles.metaRow}>
-                  <dt>By</dt>
-                  <dd>{displayByline}</dd>
-                </div>
-              )}
-              {displayPublished && (
-                <div className={styles.metaRow}>
-                  <dt>Published</dt>
-                  <dd>{displayPublished}</dd>
-                </div>
-              )}
-              {displayCategory && (
-                <div className={styles.metaRow}>
-                  <dt>Section</dt>
-                  <dd>{displayCategory}</dd>
-                </div>
-              )}
-              <div className={styles.metaRow}>
-                <dt>Reading Time</dt>
-                <dd>{processed.stats.minutes} min</dd>
-              </div>
-              <div className={styles.metaRow}>
-                <dt>Word Count</dt>
-                <dd>{processed.stats.words.toLocaleString()}</dd>
-              </div>
-            </dl>
-
-            <a
-              className={styles.sourceLink}
-              href={article.url}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <span>View original</span>
-              <i className="ri-external-link-line" aria-hidden="true" />
-            </a>
-          </div>
-        </aside>
-
-        <section className={styles.storyCol}>
-          <div
-            className={styles.body}
-            /* eslint-disable-next-line react/no-danger */
-            dangerouslySetInnerHTML={{ __html: processed.content }}
-          />
-        </section>
-      </div>
-    </article>
+        ref={containerRef}
+        id="lcr-mirror"
+        className={[styles.mirror, page.bodyClass].filter(Boolean).join(' ')}
+        // eslint-disable-next-line react/no-danger
+        dangerouslySetInnerHTML={{ __html: page.bodyHtml }}
+      />
+    </>
   )
 }

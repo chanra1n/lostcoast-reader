@@ -4,10 +4,8 @@ export function Header() {
   return (
     <header className={styles.header}>
       <div className={styles.inner}>
-        <div className={styles.brand}>
-          <span className={styles.logo}>GO LOCO</span>
-          <span className={styles.tagline}>cut the noise.</span>
-        </div>
+        <span className={styles.wordmark}>GO LOCO</span>
+        <span className={styles.eyebrow}>Lost Coast Reader</span>
       </div>
     </header>
   )

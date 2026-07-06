@@ -8,6 +8,15 @@ import { fetchTextViaProxy } from '../utils/proxy'
 import { getBadgeMeta } from '../utils/badgeMeta'
 import styles from './FeedView.module.css'
 
+function isLocoUrl(url: string): boolean {
+  try {
+    const h = new URL(url).hostname
+    return h === 'lostcoastoutpost.com' || h === 'www.lostcoastoutpost.com'
+  } catch {
+    return false
+  }
+}
+
 interface FeedViewProps {
   home: HomeFeed
   loading: boolean
@@ -491,7 +500,7 @@ function SectionList({
             <button
               className={styles.sectionItem}
               onClick={() => {
-                if (item.readable) onSelectArticle(item.url)
+                if (isLocoUrl(item.url)) onSelectArticle(item.url)
                 else window.open(item.url, '_blank', 'noopener,noreferrer')
               }}
             >
@@ -779,7 +788,7 @@ export function FeedView({ home, loading, error, onSelectArticle, onRefresh, act
   const streamGroups = groupStreamStories(streamStories)
 
   function openItem(item: FeedItem) {
-    if (item.readable) onSelectArticle(item.url)
+    if (isLocoUrl(item.url)) onSelectArticle(item.url)
     else window.open(item.url, '_blank', 'noopener,noreferrer')
   }
 
@@ -823,7 +832,7 @@ export function FeedView({ home, loading, error, onSelectArticle, onRefresh, act
   useEffect(() => {
     let cancelled = false
 
-    if (!leadStory?.readable) {
+    if (!leadStory || !isLocoUrl(leadStory.url)) {
       setLeadImageUrl(null)
       setLeadDescription(null)
       return
@@ -858,7 +867,7 @@ export function FeedView({ home, loading, error, onSelectArticle, onRefresh, act
     return () => {
       cancelled = true
     }
-  }, [leadStory?.readable, leadStory?.url])
+  }, [leadStory?.url])
 
   useEffect(() => {
     let cancelled = false
@@ -875,7 +884,7 @@ export function FeedView({ home, loading, error, onSelectArticle, onRefresh, act
         initial[item.url] = cached
         return false
       }
-      return item.readable
+      return isLocoUrl(item.url)
     })
 
     if (Object.keys(initial).length > 0) {
@@ -1013,8 +1022,8 @@ export function FeedView({ home, loading, error, onSelectArticle, onRefresh, act
                   <button
                     className={styles.leadBtn}
                     onClick={() => openItem(leadStory)}
-                    onMouseEnter={() => leadStory.readable && handleCardEnter(leadStory)}
-                    onFocus={() => leadStory.readable && handleCardEnter(leadStory)}
+                    onMouseEnter={() => isLocoUrl(leadStory.url) && handleCardEnter(leadStory)}
+                    onFocus={() => isLocoUrl(leadStory.url) && handleCardEnter(leadStory)}
                     onMouseLeave={handleCardLeave}
                     onBlur={handleCardLeave}
                   >
@@ -1041,8 +1050,8 @@ export function FeedView({ home, loading, error, onSelectArticle, onRefresh, act
                           <button
                             className={styles.card}
                             onClick={() => openItem(item)}
-                            onMouseEnter={() => item.readable && handleCardEnter(item)}
-                            onFocus={() => item.readable && handleCardEnter(item)}
+                            onMouseEnter={() => isLocoUrl(item.url) && handleCardEnter(item)}
+                            onFocus={() => isLocoUrl(item.url) && handleCardEnter(item)}
                             onMouseLeave={handleCardLeave}
                             onBlur={handleCardLeave}
                           >

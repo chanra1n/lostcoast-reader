@@ -1,7 +1,53 @@
 .footer {
-  border-top: var(--border-hairline) solid var(--color-border-strong);
-  background: var(--color-panel-soft);
-  margin-top: var(--space-7);
+  border-top: 1px solid #e5e5e5;
+  background: #ffffff;
+}
+
+.inner {
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 1.25rem 1.5rem;
+  display: flex;
+  align-items: center;
+  gap: 2rem;
+  flex-wrap: wrap;
+}
+
+.brand {
+  font-family: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #0d0d0d;
+  text-decoration: none;
+  flex-shrink: 0;
+}
+
+.links {
+  display: flex;
+  gap: 1.25rem;
+  flex: 1;
+}
+
+.links a {
+  font-family: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: #aaa;
+  text-decoration: none;
+  letter-spacing: 0.02em;
+  transition: color 120ms;
+}
+.links a:hover { color: #0a5c57; }
+
+.legal {
+  font-family: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+  font-size: 0.68rem;
+  color: #ccc;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  margin-left: auto;
 }
 
 .inner {

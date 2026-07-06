@@ -1,14 +1,14 @@
-import { Readability } from '@mozilla/readability'
 import DOMPurify from 'dompurify'
 import { fetchViaProxy } from './proxy'
 
 export interface ParsedArticle {
   title: string
-  byline: string | null
-  publishedTime: string | null
-  content: string
-  excerpt: string | null
-  siteName: string | null
+  /** Raw <link rel=stylesheet> and <style> tags from the source page, with absolute URLs. */
+  headHtml: string
+  /** Sanitized body HTML from the source page, with all URLs resolved to absolute. */
+  bodyHtml: string
+  /** Class attribute of the source <body> element, so LCO's body-level CSS selectors match. */
+  bodyClass: string
   url: string
 }
 
@@ -34,10 +34,60 @@ function isLocoUrl(url: string): boolean {
 export function normalizeLocoUrl(input: string): string {
   const trimmed = input.trim()
   if (!trimmed.startsWith('http')) {
-    // Treat bare paths like /2026/jun/5/slug/ as full URLs
     return `https://lostcoastoutpost.com${trimmed.startsWith('/') ? '' : '/'}${trimmed}`
   }
   return trimmed
+}
+
+// Strip scripts, ads, and LCO's own site chrome (we render our own header/footer).
+const STRIP_SELECTORS = [
+  'script', 'noscript', 'iframe', 'object', 'embed',
+  // Ad networks
+  '[id*="admiral"]', '[class*="admiral"]',
+  '[id*="taboola"]', '[class*="taboola"]',
+  '[id*="outbrain"]', '[class*="outbrain"]',
+  // LCO's actual Bootstrap-based site chrome (IDs confirmed from live HTML)
+  '#full-header-container', '#header-container', '#header',
+  '#main-nav', '.navbar',
+  '#leaderboard',
+  '#sidebar', '#social',
+  '#column1', '#column3',
+  '#listen-live', '#featuremap-container', '#featuremap',
+  '.skyscraper-left', '.skyscraper-right', '.squaread',
+  '.reel-vertise', '.recommendations-container',
+  '#mc_embed_signup', '#mc_embed_signup_scroll',
+  '#translate-container',
+  '#bottom-out',
+  '#notifications',
+  // Largo/WordPress fallbacks (in case LCO ever changes theme)
+  '#site-header', '.site-header', '#topbar', '.topbar-wrapper',
+  '#site-footer', '.site-footer', '.site-credits',
+  '#secondary', '.sidebar', '.widget-area',
+  '#wpadminbar',
+]
+
+function resolveUrlAttr(el: Element, attr: string, base: string): void {
+  const raw = el.getAttribute(attr)
+  if (!raw || raw.startsWith('data:') || raw.startsWith('#') || raw.startsWith('javascript:') || raw.startsWith('mailto:')) return
+  try { el.setAttribute(attr, new URL(raw, base).href) } catch { /* leave as-is */ }
+}
+
+function resolveAllUrls(doc: Document, base: string): void {
+  for (const el of doc.querySelectorAll('[href]')) resolveUrlAttr(el, 'href', base)
+  for (const el of doc.querySelectorAll('[src]')) resolveUrlAttr(el, 'src', base)
+  for (const el of doc.querySelectorAll('[action]')) resolveUrlAttr(el, 'action', base)
+  for (const el of doc.querySelectorAll('[data-src]')) resolveUrlAttr(el, 'data-src', base)
+  for (const el of doc.querySelectorAll('[srcset]')) {
+    const srcset = el.getAttribute('srcset') || ''
+    const resolved = srcset.split(',').map((part) => {
+      const t = part.trim()
+      const sep = t.search(/\s/)
+      if (sep === -1) { try { return new URL(t, base).href } catch { return t } }
+      const u = t.slice(0, sep); const rest = t.slice(sep)
+      try { return new URL(u, base).href + rest } catch { return t }
+    }).join(', ')
+    el.setAttribute('srcset', resolved)
+  }
 }
 
 export async function fetchAndParse(rawUrl: string): Promise<ParsedArticle> {
@@ -54,75 +104,55 @@ export async function fetchAndParse(rawUrl: string): Promise<ParsedArticle> {
     throw new FetchError(err instanceof Error ? err.message : 'Failed to fetch the page.')
   }
 
-  // Parse HTML with DOMParser so Readability can work on it
   const parser = new DOMParser()
   const doc = parser.parseFromString(html, 'text/html')
 
-  // Set base so relative URLs resolve correctly
-  const base = doc.createElement('base')
-  base.href = url
-  doc.head.prepend(base)
+  const title = doc.title?.trim() || 'Lost Coast Outpost'
+  const bodyClass = doc.body?.getAttribute('class') || ''
 
-  // Remove known noise before Readability runs
-  const noiseSelectors = [
-    '.ad',
-    '[class*="ad-"]',
-    '[id*="admiral"]',
-    '[class*="admiral"]',
-    '.share',
-    '#share',
-    '[class*="share"]',
-    '.sidebar',
-    '#sidebar',
-    '.lately',
-    '.nav',
-    'nav',
-    'header',
-    'footer',
-    '.footer',
-    '.header',
-    '[class*="newsletter"]',
-    '[class*="subscribe"]',
-    'script',
-    'style',
-    'iframe',
-    'object',
-    'embed',
-  ]
-  for (const sel of noiseSelectors) {
-    doc.querySelectorAll(sel).forEach((el) => el.remove())
+  // 1. Resolve all relative URLs to absolute so images/links/CSS work when injected.
+  resolveAllUrls(doc, url)
+
+  // 2. Remove scripts and known ad-network injections. Nothing else.
+  for (const selector of STRIP_SELECTORS) {
+    doc.querySelectorAll(selector).forEach((el) => el.remove())
   }
 
-  const reader = new Readability(doc, {
-    charThreshold: 100,
-    keepClasses: false,
-  })
-
-  const article = reader.parse()
-  if (!article) {
-    throw new FetchError('Could not extract article content from this page.')
+  // 3. Extract head CSS — stylesheet links and inline styles, URLs already absolute.
+  const headParts: string[] = []
+  for (const el of Array.from(doc.head.children)) {
+    const tag = el.tagName.toLowerCase()
+    if (tag === 'style') {
+      headParts.push(el.outerHTML)
+    } else if (tag === 'link' && (el.getAttribute('rel') === 'stylesheet' || el.getAttribute('rel') === 'preload')) {
+      headParts.push(el.outerHTML)
+    }
   }
+  const headHtml = headParts.join('\n')
 
-  // Sanitize the extracted HTML — allow images and links but strip scripts/events
-  const clean = DOMPurify.sanitize(article.content, {
-    ALLOWED_TAGS: [
-      'p', 'br', 'b', 'strong', 'i', 'em', 'u', 'a', 'img',
-      'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
-      'ul', 'ol', 'li', 'blockquote', 'figure', 'figcaption',
-      'table', 'thead', 'tbody', 'tr', 'th', 'td',
+  // 4. Sanitize body — keep everything, just block script execution as a safety net.
+  const bodyHtml = DOMPurify.sanitize(doc.body.innerHTML, {
+    ADD_TAGS: [
+      'nav', 'header', 'footer', 'main', 'section', 'article', 'aside',
+      'figure', 'figcaption', 'picture', 'source',
+      'details', 'summary',
+      'svg', 'path', 'circle', 'rect', 'g', 'use', 'defs', 'symbol', 'polyline', 'line', 'polygon',
     ],
-    ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'target', 'rel'],
-    ALLOW_DATA_ATTR: false,
-    FORCE_BODY: true,
+    ADD_ATTR: [
+      'id', 'style',
+      'viewBox', 'xmlns', 'fill', 'fill-rule', 'clip-rule', 'stroke', 'stroke-width',
+      'd', 'cx', 'cy', 'r', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'points', 'transform',
+      'aria-label', 'aria-hidden', 'aria-expanded', 'aria-controls', 'aria-describedby', 'aria-live',
+      'role', 'colspan', 'rowspan', 'width', 'height', 'align',
+      'type', 'name', 'value', 'placeholder',
+      'data-src', 'data-srcset', 'data-lazy', 'data-id',
+    ],
+    ALLOW_DATA_ATTR: true,
+    FORBID_TAGS: ['script', 'noscript', 'iframe', 'object', 'embed'],
+    KEEP_CONTENT: true,
+    WHOLE_DOCUMENT: false,
+    FORCE_BODY: false,
   })
 
-  return {
-    title: article.title,
-    byline: article.byline,
-    publishedTime: article.publishedTime,
-    content: clean,
-    excerpt: article.excerpt,
-    siteName: article.siteName,
-    url,
-  }
+  return { title, headHtml, bodyHtml, bodyClass, url }
 }
